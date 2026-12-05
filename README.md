@@ -111,6 +111,15 @@ make
 ./scripts/diagnose-driver.sh
 ```
 
+### Dimensity 9300+ (Mali-G720 / MT6989) Adaptation
+
+`scripts/panvk-env.sh` automatically detects Dimensity 9300+ environments while remaining 100% backward-compatible with Dimensity 9400+:
+
+- **ICD / Prefix**: auto-detects `/usr/share/vulkan/icd.d/panfrost_kbase_icd.aarch64.json` (9400+ Debian package) or `/opt/panvk-9300-next/share/vulkan/icd.d/panfrost_icd.aarch64.json` (9300+ `/opt` install). Override via `PANVK_PREFIX`, `PANVK_ICD`, or `PANVK_LIBDIR`.
+- **Host PID Namespace Wrapper**: auto-uses `/run/anland-mobilegl/kbase-run` when `kbase_runner.sock` is present (required on kernels where `mali_kbase` rejects child PID namespaces with `-ESRCH`). Override with `PANVK_RUN_WRAPPER=""` for direct execution.
+- **X11 Display**: honors `PANVK_X11_DISPLAY` or `DISPLAY`, otherwise probes active sockets `:1`, `:5`, `:9`, `:0`.
+- **DVFS & Capability Gating**: reads GPU clocks from GED or `/proc/gpufreqv2/gpufreq_status`, handles non-writable `mtk-dvfsrc-devfreq` gracefully, and gates Ray Tracing / KRAID checks based on advertised Vulkan device extensions.
+
 ### Standalone Probe Examples
 
 ```bash

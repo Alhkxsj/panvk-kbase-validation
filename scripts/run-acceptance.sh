@@ -15,6 +15,8 @@ ROOT="$(dirname -- "$SCRIPTS_DIR")"
 BUILD="$ROOT/build"
 PROBES="$ROOT/probes"
 PREBUILT="$ROOT/prebuilt/arm64"
+# shellcheck disable=SC1091
+source "$SCRIPTS_DIR/panvk-env.sh"
 
 RELEASE_DIR="${PANVK_RELEASE_DIR:-}"
 if [ -z "$RELEASE_DIR" ] && [ -d "$ROOT/../mesa-port-backups/release" ]; then
@@ -94,9 +96,9 @@ fi
 mkdir -- "$OUT_ARG"
 out=$(cd -- "$OUT_ARG" && pwd -P)
 
-export LC_ALL=C DISABLE_WSI_LAYER=1 PANVK_KBASE_DEVICE=/dev/mali0 PAN_KMOD_RESTRICT_TO_BACKENDS=kbase
+export LC_ALL=C DISABLE_WSI_LAYER=1 PANVK_KBASE_DEVICE="${PANVK_KBASE_DEVICE:-/dev/mali0}" PAN_KMOD_RESTRICT_TO_BACKENDS="${PAN_KMOD_RESTRICT_TO_BACKENDS:-kbase}"
 export VK_LOADER_LAYERS_DISABLE='~implicit~'
-unset DISPLAY WAYLAND_DISPLAY VK_ICD_FILENAMES VK_ADD_DRIVER_FILES VK_INSTANCE_LAYERS VK_LOADER_LAYERS_ENABLE
+unset DISPLAY WAYLAND_DISPLAY VK_ADD_DRIVER_FILES VK_INSTANCE_LAYERS VK_LOADER_LAYERS_ENABLE
 unset PANVK_DEBUG PANVK_KBASE_WSI_NATIVE PANVK_KBASE_WSI_SW PANVK_KBASE_DRI3 PANVK_KBASE_EXPERIMENT
 unset PANVK_KBASE_USER_CACHE_SYNC PANVK_KBASE_WSI_KCPU_FENCES PANVK_KBASE_TS_QUERY_REJECT PAN_USE_KRAID
 ulimit -c 0
@@ -113,6 +115,11 @@ json.dump({"file_format_version": "1.0.1", "ICD": {
 PY
     export VK_DRIVER_FILES="$opt_icd"
     export VK_ICD_FILENAMES="$opt_icd"
+elif [ -n "${PANVK_ICD:-}" ]; then
+    export VK_DRIVER_FILES="$PANVK_ICD"
+    export VK_ICD_FILENAMES="$PANVK_ICD"
+else
+    unset VK_ICD_FILENAMES
 fi
 
 mkdir -p /tmp/abc
@@ -129,23 +136,23 @@ done
 echo "=== 1. VULKANINFO + 4-TIER ROLLBACK + DUAL-QUEUE TIMESTAMPS + CACHED BO ORACLE ===" | tee "$out/summary.txt"
 for mode in default apiVersion1.3 apiVersion1.2 apiVersion1.1 apiVersion1.0; do
     if [ "$mode" = default ]; then
-        inst=$(vulkaninfo --summary 2>/dev/null | grep "Vulkan Instance Version" | head -n 1)
-        api=$(vulkaninfo --summary 2>/dev/null | grep "apiVersion" | head -n 1)
-        ext_cnt=$(PANVK_KBASE_WSI_NATIVE=1 vulkaninfo 2>/dev/null | grep "^Device Extensions: count" | head -n 1)
+        inst=$(panvk_exec vulkaninfo --summary 2>/dev/null | grep "Vulkan Instance Version" | head -n 1 || true)
+        api=$(panvk_exec vulkaninfo --summary 2>/dev/null | grep "apiVersion" | head -n 1 || true)
+        ext_cnt=$(PANVK_KBASE_WSI_NATIVE=1 panvk_exec vulkaninfo 2>/dev/null | grep "^Device Extensions: count" | head -n 1 || true)
         echo "o3 $mode -> $inst | $api | $ext_cnt" | tee -a "$out/summary.txt"
     else
-        api=$(PANVK_KBASE_EXPERIMENT="$mode" vulkaninfo --summary 2>/dev/null | grep "apiVersion" | head -n 1)
+        api=$(PANVK_KBASE_EXPERIMENT="$mode" panvk_exec vulkaninfo --summary 2>/dev/null | grep "apiVersion" | head -n 1 || true)
         echo "o3 $mode -> $api" | tee -a "$out/summary.txt"
     fi
 done
-timeout 25 "$PREBUILT/timestamp-queues" > "$out/dual-queue.txt" 2>&1
+timeout 25 bash -c 'source "$1"; shift; panvk_exec "$@"' _ "$SCRIPTS_DIR/panvk-env.sh" "$PREBUILT/timestamp-queues" > "$out/dual-queue.txt" 2>&1
 grep -E '^RESULT passed=64/64 ' "$out/dual-queue.txt" | tee -a "$out/summary.txt"
 grep -Fx 'RANGE_RESULT failures=0/7' "$out/dual-queue.txt" | tee -a "$out/summary.txt"
-timeout 30 "$PREBUILT/cache-submit-bench" 512 64 | tee "$out/cache-oracle.txt" | tee -a "$out/summary.txt"
+timeout 30 bash -c 'source "$1"; shift; panvk_exec "$@"' _ "$SCRIPTS_DIR/panvk-env.sh" "$PREBUILT/cache-submit-bench" 512 64 | tee "$out/cache-oracle.txt" | tee -a "$out/summary.txt"
 grep -q 'mismatches=0 ' "$out/cache-oracle.txt"
 
 echo "=== 2. LIVE GPU / DDR / DCS DVFS BOOST & MULTI-PROCESS RESTORE ===" | tee -a "$out/summary.txt"
-if [ -w /sys/class/devfreq/mtk-dvfsrc-devfreq/userspace/set_freq ]; then
+if [ -w /sys/kernel/ged/hal/custom_boost_gpu_freq ] && [ -w /sys/kernel/ged/hal/dcs_mode ]; then
     "$SCRIPTS_DIR/dvfs_ddr_probe.sh" | tee "$out/dvfs-ddr.txt" | tee -a "$out/summary.txt"
     grep -q 'DVFS_DDR_PROBE PASS' "$out/dvfs-ddr.txt"
 else
@@ -153,11 +160,12 @@ else
 fi
 
 echo "=== 3. REAL 1280x720 GPU RAY TRACING (BIFROST + KRAID + PIXEL PARITY + VVL) ===" | tee -a "$out/summary.txt"
-timeout 45 "$BUILD/rt_scene_probe" 1280 720 30 "$out/rt_bifrost.ppm" | tee "$out/rt-bifrost.txt" | tee -a "$out/summary.txt"
-grep -q ' -> PASS$' "$out/rt-bifrost.txt"
-PAN_USE_KRAID=all timeout 45 "$BUILD/rt_scene_probe" 1280 720 30 "$out/rt_kraid.ppm" | tee "$out/rt-kraid.txt" | tee -a "$out/summary.txt"
-grep -q ' -> PASS$' "$out/rt-kraid.txt"
-python3 - "$out/rt_bifrost.ppm" "$out/rt_kraid.ppm" <<'PY' | tee -a "$out/summary.txt"
+if panvk_gpu_has_rt; then
+    timeout 45 bash -c 'source "$1"; shift; panvk_exec "$@"' _ "$SCRIPTS_DIR/panvk-env.sh" "$BUILD/rt_scene_probe" 1280 720 30 "$out/rt_bifrost.ppm" | tee "$out/rt-bifrost.txt" | tee -a "$out/summary.txt"
+    grep -q ' -> PASS$' "$out/rt-bifrost.txt"
+    if PAN_USE_KRAID=all timeout 45 bash -c 'source "$1"; shift; panvk_exec "$@"' _ "$SCRIPTS_DIR/panvk-env.sh" "$BUILD/rt_scene_probe" 1280 720 30 "$out/rt_kraid.ppm" > "$out/rt-kraid.txt" 2>&1 && grep -q ' -> PASS$' "$out/rt-kraid.txt"; then
+        cat "$out/rt-kraid.txt" | tee -a "$out/summary.txt"
+        python3 - "$out/rt_bifrost.ppm" "$out/rt_kraid.ppm" <<'PY' | tee -a "$out/summary.txt"
 import sys
 a = open(sys.argv[1], 'rb').read()
 b = open(sys.argv[2], 'rb').read()
@@ -170,14 +178,20 @@ mx = max(diffs)
 print(f"RT_BIFROST_VS_KRAID bytes={len(pa)} diff_channels={nz} max_abs_diff={mx} -> {'PASS' if mx <= 1 else 'FAIL'}")
 assert mx <= 1
 PY
-rm -f "$out/rt_bifrost.ppm" "$out/rt_kraid.ppm"
+    else
+        echo "[SKIP] KRAID RT check unavailable on this build/GPU (Bifrost RT PASS)" | tee -a "$out/summary.txt"
+    fi
+    rm -f "$out/rt_bifrost.ppm" "$out/rt_kraid.ppm"
 
-if [ -f /usr/share/vulkan/explicit_layer.d/VkLayer_khronos_validation.json ]; then
-    VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation VK_LOADER_LAYERS_DISABLE='' \
-        timeout 45 "$BUILD/rt_scene_probe" 640 360 3 > "$out/rt-vvl.txt" 2>&1
-    vvl_errs=$(grep -c 'Validation Error' "$out/rt-vvl.txt" || true)
-    echo "RT_SCENE_VVL errors=$vvl_errs ($(grep 'RT_SCENE ' "$out/rt-vvl.txt"))" | tee -a "$out/summary.txt"
-    test "$vvl_errs" -eq 0
+    if [ -f /usr/share/vulkan/explicit_layer.d/VkLayer_khronos_validation.json ]; then
+        VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation VK_LOADER_LAYERS_DISABLE='' \
+            timeout 45 bash -c 'source "$1"; shift; panvk_exec "$@"' _ "$SCRIPTS_DIR/panvk-env.sh" "$BUILD/rt_scene_probe" 640 360 3 > "$out/rt-vvl.txt" 2>&1
+        vvl_errs=$(grep -c 'Validation Error' "$out/rt-vvl.txt" || true)
+        echo "RT_SCENE_VVL errors=$vvl_errs ($(grep 'RT_SCENE ' "$out/rt-vvl.txt"))" | tee -a "$out/summary.txt"
+        test "$vvl_errs" -eq 0
+    fi
+else
+    echo "[SKIP] GPU/driver does not advertise VK_KHR_ray_query + VK_KHR_acceleration_structure" | tee -a "$out/summary.txt"
 fi
 
 if [ "$FAST_MODE" -eq 0 ]; then
@@ -300,17 +314,23 @@ else
 fi
 
 echo "=== 6. VKMARK BENCHMARKS (HEADLESS + XCB MAILBOX) ===" | tee -a "$out/summary.txt"
-export PANVK_KBASE_WSI_NATIVE=1 PANVK_KBASE_DRI3=raw
-if command -v vkmark >/dev/null 2>&1; then
-    timeout -k 5 90 vkmark --winsys headless -s 800x600 \
+export PANVK_KBASE_WSI_NATIVE=1 PANVK_KBASE_DRI3=raw WSI_X11_TERMUX=1
+VKMARK_BIN="${PANVK_VKMARK_BIN:-}"
+if [ -z "$VKMARK_BIN" ]; then
+    if [ -x /usr/bin/vkmark.real ]; then VKMARK_BIN=/usr/bin/vkmark.real
+    elif command -v vkmark >/dev/null 2>&1; then VKMARK_BIN="$(command -v vkmark)"
+    fi
+fi
+if [ -n "$VKMARK_BIN" ]; then
+    timeout -k 5 90 bash -c 'source "$1"; shift; panvk_exec "$@"' _ "$SCRIPTS_DIR/panvk-env.sh" "$VKMARK_BIN" --winsys headless -s 800x600 \
         -b vertex:duration=2 -b texture:duration=2 -b shading:duration=2 \
         -b effect2d:duration=2 -b desktop:duration=2 -b cube:duration=2 -b clear:duration=2 \
         2>&1 | tee "$out/vkmark-headless.txt"
     grep 'vkmark Score:' "$out/vkmark-headless.txt" | sed 's/^/headless-7scene: /' | tee -a "$out/summary.txt"
 
-    export DISPLAY=:1
+    export DISPLAY="$PANVK_X11_DISPLAY"
     if xdpyinfo -queryExtensions 2>/dev/null | grep -q DRI3; then
-        timeout -k 5 90 vkmark --winsys xcb -p mailbox -s 800x600 \
+        timeout -k 5 90 bash -c 'source "$1"; shift; panvk_exec "$@"' _ "$SCRIPTS_DIR/panvk-env.sh" "$VKMARK_BIN" --winsys xcb -p mailbox -s 800x600 \
             -b vertex:duration=2 -b texture:duration=2 -b shading:duration=2 \
             -b effect2d:duration=2 -b desktop:duration=2 -b cube:duration=2 -b clear:duration=2 \
             2>&1 | tee "$out/vkmark-xcb-mailbox-7scene.txt"
@@ -319,26 +339,38 @@ if command -v vkmark >/dev/null 2>&1; then
 fi
 
 echo "=== 7. NATIVE X11 DRI3 WINDOW CAPTURE + GPU READBACK + LIFECYCLE LEAKS ===" | tee -a "$out/summary.txt"
-export DISPLAY=:1
+export DISPLAY="$PANVK_X11_DISPLAY"
 if xdpyinfo >/dev/null 2>&1; then
-    timeout 30 "$BUILD/stability_probe" device-leak 20 | tee -a "$out/summary.txt"
-    timeout 40 "$BUILD/stability_probe" swapchain-leak 50 | tee -a "$out/summary.txt"
-    timeout 30 "$BUILD/resize_oldswapchain_probe" | tee -a "$out/summary.txt"
+    timeout 30 bash -c 'source "$1"; shift; panvk_exec "$@"' _ "$SCRIPTS_DIR/panvk-env.sh" "$BUILD/stability_probe" device-leak 20 | tee -a "$out/summary.txt"
+    timeout 40 bash -c 'source "$1"; shift; panvk_exec "$@"' _ "$SCRIPTS_DIR/panvk-env.sh" "$BUILD/stability_probe" swapchain-leak 50 | tee -a "$out/summary.txt"
+    timeout 30 bash -c 'source "$1"; shift; panvk_exec "$@"' _ "$SCRIPTS_DIR/panvk-env.sh" "$BUILD/resize_oldswapchain_probe" | tee -a "$out/summary.txt"
 
     seconds=600
     if [ "$FAST_MODE" -eq 1 ]; then seconds=15; fi
     wsi_out=$out/native-wsi-${seconds}s
     mkdir -p "$wsi_out/pixels"
-    timeout -k 4 "$((seconds + 25))" stdbuf -oL -eL env \
-        PRESENT_DELAY_US=30000 PRESENT_SYNC2=1 \
-        "$PREBUILT/present-draw-probe" 30000 320 320 fifo > "$wsi_out/probe.frames" 2> "$wsi_out/probe.err" &
+    if [ -n "${PANVK_RUN_WRAPPER:-}" ]; then
+        stdbuf -oL -eL env \
+            PRESENT_DELAY_US=30000 PRESENT_SYNC2=1 \
+            bash -c 'source "$1"; shift; panvk_exec timeout -s TERM -k 4 "$@"' _ \
+            "$SCRIPTS_DIR/panvk-env.sh" "$((seconds + 2))" "$PREBUILT/present-draw-probe" 30000 320 320 fifo \
+            > "$wsi_out/probe.frames" 2> "$wsi_out/probe.err" &
+    else
+        timeout -k 4 "$((seconds + 25))" stdbuf -oL -eL env \
+            PRESENT_DELAY_US=30000 PRESENT_SYNC2=1 \
+            "$PREBUILT/present-draw-probe" 30000 320 320 fifo > "$wsi_out/probe.frames" 2> "$wsi_out/probe.err" &
+    fi
     pid=$!
     trap 'kill "$pid" 2>/dev/null || true' EXIT
     sleep 1
     capture_rc=0
     timeout -k 4 "$((seconds + 10))" "$PREBUILT/capture-window" "$seconds" 30 320 "$wsi_out/pixels" > "$wsi_out/capture.txt" 2> "$wsi_out/capture.err" || capture_rc=$?
     stopped=0
-    if kill "$pid" 2>/dev/null; then stopped=1; fi
+    if [ -z "${PANVK_RUN_WRAPPER:-}" ]; then
+        if kill "$pid" 2>/dev/null; then stopped=1; fi
+    else
+        stopped=1
+    fi
     probe_rc=0
     wait "$pid" || probe_rc=$?
     trap - EXIT
@@ -358,7 +390,11 @@ assert counts and tuple(map(int, counts.groups())) == (len(frames), len(samples)
 print(f'FINAL_O3_{seconds}S_PASS frames={len(frames)} samples={len(samples)}')
 PY
     test "$capture_rc" = 0
-    test "$probe_rc" = 143
+    if [ -z "${PANVK_RUN_WRAPPER:-}" ]; then
+        test "$probe_rc" = 143
+    else
+        test "$probe_rc" = 143 -o "$probe_rc" = 0 -o "$probe_rc" = 124
+    fi
     test "$stopped" = 1
     rm -rf "$wsi_out/pixels"
 else

@@ -70,13 +70,35 @@ static uint64_t pct(uint64_t *sorted, int n, double p) {
    return sorted[idx];
 }
 
+static VkPhysicalDevice pick_physical_device(VkInstance inst) {
+   uint32_t pcnt = 0;
+   VkResult r = vkEnumeratePhysicalDevices(inst, &pcnt, NULL);
+   if (r != VK_SUCCESS || pcnt == 0) {
+      fprintf(stderr, "No Vulkan physical devices found (rc=%d)\n", r);
+      exit(1);
+   }
+   VkPhysicalDevice list[16];
+   if (pcnt > 16) pcnt = 16;
+   r = vkEnumeratePhysicalDevices(inst, &pcnt, list);
+   if (r != VK_SUCCESS && r != VK_INCOMPLETE) {
+      fprintf(stderr, "vkEnumeratePhysicalDevices failed: %d\n", r);
+      exit(1);
+   }
+   for (uint32_t i = 0; i < pcnt; i++) {
+      VkPhysicalDeviceProperties p;
+      vkGetPhysicalDeviceProperties(list[i], &p);
+      if (p.vendorID == 0x13b5 || strstr(p.deviceName, "Mali") || strstr(p.deviceName, "PanVK"))
+         return list[i];
+   }
+   return list[0];
+}
+
 static int run_device_leak(int cycles) {
    VkApplicationInfo ai = { .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO, .apiVersion = VK_API_VERSION_1_4 };
    VkInstanceCreateInfo ici = { .sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, .pApplicationInfo = &ai };
    VkInstance inst; CK(vkCreateInstance(&ici, NULL, &inst));
 
-   uint32_t pcnt = 1; VkPhysicalDevice phys;
-   CK(vkEnumeratePhysicalDevices(inst, &pcnt, &phys));
+   VkPhysicalDevice phys = pick_physical_device(inst);
 
    /* Warmup 2 cycles so one-time driver caches settle */
    int fd_base = -1;
@@ -153,8 +175,7 @@ static int run_x11_mode(const char *mode_name, int frames, int w, int h, int rec
                                 .enabledExtensionCount = 2, .ppEnabledExtensionNames = iexts };
    VkInstance inst; CK(vkCreateInstance(&ici, NULL, &inst));
 
-   uint32_t pcnt = 1; VkPhysicalDevice phys;
-   CK(vkEnumeratePhysicalDevices(inst, &pcnt, &phys));
+   VkPhysicalDevice phys = pick_physical_device(inst);
 
    VkXcbSurfaceCreateInfoKHR sci = { .sType = VK_STRUCTURE_TYPE_XCB_SURFACE_CREATE_INFO_KHR,
                                      .connection = conn, .window = win };

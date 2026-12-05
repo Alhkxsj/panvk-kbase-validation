@@ -63,8 +63,28 @@ int main(void) {
                                 .enabledExtensionCount = 2, .ppEnabledExtensionNames = iexts };
    VkInstance inst; CK(vkCreateInstance(&ici, NULL, &inst));
 
-   uint32_t pcnt = 1; VkPhysicalDevice phys;
-   CK(vkEnumeratePhysicalDevices(inst, &pcnt, &phys));
+   uint32_t pcnt = 0;
+   CK(vkEnumeratePhysicalDevices(inst, &pcnt, NULL));
+   if (pcnt == 0) {
+      fprintf(stderr, "No Vulkan physical devices found\n");
+      return 1;
+   }
+   VkPhysicalDevice list[16];
+   if (pcnt > 16) pcnt = 16;
+   VkResult er = vkEnumeratePhysicalDevices(inst, &pcnt, list);
+   if (er != VK_SUCCESS && er != VK_INCOMPLETE) {
+      fprintf(stderr, "vkEnumeratePhysicalDevices failed: %d\n", er);
+      return 1;
+   }
+   VkPhysicalDevice phys = list[0];
+   for (uint32_t i = 0; i < pcnt; i++) {
+      VkPhysicalDeviceProperties p;
+      vkGetPhysicalDeviceProperties(list[i], &p);
+      if (p.vendorID == 0x13b5 || strstr(p.deviceName, "Mali") || strstr(p.deviceName, "PanVK")) {
+         phys = list[i];
+         break;
+      }
+   }
 
    VkXcbSurfaceCreateInfoKHR sci = { .sType = VK_STRUCTURE_TYPE_XCB_SURFACE_CREATE_INFO_KHR,
                                      .connection = conn, .window = win };

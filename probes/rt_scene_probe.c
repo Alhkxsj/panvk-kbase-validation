@@ -357,9 +357,28 @@ main(int argc, char **argv)
    VkInstance inst;
    CHECK_VK(vkCreateInstance(&ici, NULL, &inst));
 
-   uint32_t phys_cnt = 1;
-   VkPhysicalDevice phys;
-   CHECK_VK(vkEnumeratePhysicalDevices(inst, &phys_cnt, &phys));
+   uint32_t phys_cnt = 0;
+   CHECK_VK(vkEnumeratePhysicalDevices(inst, &phys_cnt, NULL));
+   if (phys_cnt == 0) {
+      fprintf(stderr, "No Vulkan physical devices found\n");
+      return 1;
+   }
+   VkPhysicalDevice phys_list[16];
+   if (phys_cnt > 16) phys_cnt = 16;
+   VkResult er = vkEnumeratePhysicalDevices(inst, &phys_cnt, phys_list);
+   if (er != VK_SUCCESS && er != VK_INCOMPLETE) {
+      fprintf(stderr, "vkEnumeratePhysicalDevices failed: %d\n", er);
+      return 1;
+   }
+   VkPhysicalDevice phys = phys_list[0];
+   for (uint32_t i = 0; i < phys_cnt; i++) {
+      VkPhysicalDeviceProperties p;
+      vkGetPhysicalDeviceProperties(phys_list[i], &p);
+      if (p.vendorID == 0x13b5 || strstr(p.deviceName, "Mali") || strstr(p.deviceName, "PanVK")) {
+         phys = phys_list[i];
+         break;
+      }
+   }
 
    VkPhysicalDeviceProperties props;
    vkGetPhysicalDeviceProperties(phys, &props);
