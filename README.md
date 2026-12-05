@@ -3,7 +3,7 @@
 # PanVK kbase Validation & Diagnostic Suite
 
 [![Platform](https://img.shields.io/badge/platform-Linux%20arm64-0071C5)](#hardware--software-requirements)
-[![Target GPUs](https://img.shields.io/badge/GPU-Immortalis--G925%20MC12%20%7C%20Immortalis--G720%20MC12-0091BD)](#hardware--software-requirements)
+[![Primary GPU](https://img.shields.io/badge/Primary%20GPU-Immortalis--G925%20MC12-0091BD)](#hardware--software-requirements)
 [![Vulkan](https://img.shields.io/badge/Vulkan-1.4%20(195%20ext)-AC162C)](#verified-baseline-scorecard)
 [![License: MIT](https://img.shields.io/badge/License-MIT-2EA44F.svg)](LICENSE)
 
@@ -82,9 +82,10 @@ panvk-kbase-validation/
 
 ## Hardware & Software Requirements
 
-- **Hardware & Maintainers**: Arm Mali Valhall CSF GPU with vendor `mali_kbase` (`/dev/mali0`):
-  - **Immortalis-G925 MC12** (`Mali-G925-Immortalis MC12`, Dimensity 9400+ / MT6991, OnePlus Ace 5 Supreme / PLC110, r49p1) — **[@Alhkxsj](https://github.com/Alhkxsj)**
-  - **Immortalis-G720 MC12** (`Mali-G720-Immortalis MC12`, Dimensity 9300+ / MT6989, r44) — **[@fengyun-shaohua](https://github.com/fengyun-shaohua)**
+- **Primary Target Hardware & Maintainer**:
+  - **Immortalis-G925 MC12** (`Mali-G925-Immortalis MC12`, Dimensity 9400+ / MT6991, OnePlus Ace 5 Supreme / PLC110, `mali_kbase` r49p1) — **[@Alhkxsj](https://github.com/Alhkxsj)** *(all baseline scorecard results below are verified on this target)*
+- **Compatible Hardware (via `Alhkxsj/mesa`)**:
+  - **Immortalis-G720 MC12** (`Mali-G720-Immortalis MC12`, Dimensity 9300+ / MT6989, `mali_kbase` r44, co-maintained by **[@fengyun-shaohua](https://github.com/fengyun-shaohua)**) and other Valhall `mali_kbase` CSF GPUs *(note: `dvfs_ddr_probe.sh` targets MediaTek GED/DVFSRC sysfs; RT/Batch 1–3 scorecard not yet benchmarked on G720)*
 - **OS / Display**: Linux arm64 userspace (Debian 13 Trixie tested); X11 server with `DRI3` + `Present` (e.g., Termux:X11 on `DISPLAY=:1`) for WSI stages.
 - **Packages**:
   ```bash
