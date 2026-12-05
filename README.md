@@ -1,27 +1,74 @@
+[English](README.md) | [简体中文](README.zh-CN.md)
+
 # PanVK kbase Validation & Diagnostic Suite
 
-Validation, stress, real-time GPU ray tracing, DVFS/DDR frequency verification, and Vulkan Validation Layer (VVL) test suite for [Alhkxsj/mesa](https://github.com/Alhkxsj/mesa) (PanVK Vulkan 1.4 on Arm Mali-G925 / Mali-G720 `mali_kbase` CSF + KRAID).
+[![Platform](https://img.shields.io/badge/platform-Linux%20arm64-0071C5)](#hardware--software-requirements)
+[![Target GPU](https://img.shields.io/badge/GPU-Mali--G925%20%7C%20Mali--G720-0091BD)](#verified-baseline-scorecard)
+[![Vulkan](https://img.shields.io/badge/Vulkan-1.4%20(195%20ext)-AC162C)](#verified-baseline-scorecard)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-## Directory Layout
+Standalone on-device verification, real-time GPU ray tracing benchmark, MediaTek DVFS/DDR telemetry, Vulkan Validation Layer (VVL) compliance gate, and WSI stability harness for **[Alhkxsj/mesa](https://github.com/Alhkxsj/mesa)** (`panvk` on `mali_kbase` CSF + KRAID).
+
+> **Design Principle**: Every check in this repository executes real GPU workloads on `/dev/mali0` and validates numerical, pixel, memory, or hardware-clock readbacks against deterministic ground truth. Zero mocked passes, zero silent 0-case CTS skips (`assert pa > 0`).
+
+---
+
+## Architecture & Verification Pipeline
+
+```text
+                       ┌───────────────────────────────────────────┐
+                       │   Entry Points (scripts/)                 │
+                       │  • run-acceptance.sh  (--check|--fast|600s│
+                       │  • diagnose-driver.sh (8-stage deep audit)│
+                       └─────────────────────┬─────────────────────┘
+                                             │
+        ┌────────────────────┬───────────────┼───────────────┬────────────────────┐
+        ▼                    ▼               ▼               ▼                    ▼
+┌───────────────┐  ┌─────────────────┐ ┌───────────┐ ┌───────────────┐  ┌─────────────────┐
+│ Real-World RT │  │ HW Clock & DVFS │ │  VVL & -O0│ │ WSI & Memory  │  │  Khronos CTS    │
+│ rt_scene_probe│  │ dvfs_ddr_probe  │ │  Gates    │ │ stability /   │  │ (optional via   │
+│ 1280x720 2.2M │  │ GED + LPDDR5X   │ │ VVL 0 err │ │ resize / DRI3 │  │ PANVK_CTS_DIR)  │
+│ Bifrost=KRAID │  │ 12c + flock     │ │ -O0 KRAID │ │ 600s capture  │  │ BC/B1-3/KRAID   │
+└───────────────┘  └─────────────────┘ └───────────┘ └───────────────┘  └─────────────────┘
+```
+
+---
+
+## Test Matrix & Evidence Tiers
+
+| Layer | Probe / Runner | What It Verifies | Pass Criteria |
+|---|---|---|---|
+| **E1 · Core GPU Oracles** | `timestamp-queues`, `cache-submit-bench` | Dual-queue 64-bit timestamp ordering, range queries, cached BO coherency | `64/64 PASS`, `failures=0/7`, `mismatches=0` |
+| **E1 · Real-Time GPU RT** | `rt_scene_probe` (`rt_scene.comp`) | 1280×720 multi-bounce ray tracer (672 tris + 1 procedural AABB, BLAS compaction, dynamic TLAS, hard shadows, 2nd-bounce reflections, `position_fetch`, 2.22M rays/frame) | 6 semantic RGB region checks PASS; Bifrost vs `PAN_USE_KRAID=all` `max_abs_diff == 0` over 2,764,800 bytes |
+| **E2 · WSI & Lifecycle** | `stability_probe`, `resize_oldswapchain_probe`, `present-draw-probe` + `capture-window` | `VkDevice`×20 & swapchain×50 FD/RSS leaks, FIFO/MAILBOX/IMMEDIATE pacing & multi-client contention, DRI3 resize readback, 15s / 600s live X11 pixel capture | `fd_delta == 0`, `failures == 0`, `unmatched == 0`, `draw_missing == 0` |
+| **E3 · Khronos CTS** | `deqp-vk` (external via `PANVK_CTS_DIR`) | BC1–BC7 GPU decode, Batch 1 (Multiview GS/TES, PatchList Restart, EDS3 Neg1to1, DeviceClock), Batch 2 (ASTC 3D, KRAID VRS, 4-Stream GS), Batch 3 (KRAID Ray Query + AS + Descriptor Buffer), plus 40-suite core matrix | `Fail == 0`, every suite `Passed > 0` |
+| **E4 · Hardware DVFS** | `dvfs_ddr_probe.sh` | Sysfs permissions, idle baseline, active LPDDR5X-9600 (`9594 MHz`) + GPU OPP 0 + DCS 12-core unlock, dual-process `flock` anti-clobber, clean exit restore | All 4 phases PASS |
+| **E5 · Debug & VVL** | `-O0` KRAID + `VK_LAYER_KHRONOS_validation` | Internal Mesa/NIR/KRAID debug assertions + strict Khronos VUID validation across WSI and Ray Tracing | 0 assertions, `Validation Error == 0` |
+
+---
+
+## Repository Layout
 
 ```text
 panvk-kbase-validation/
-├── Makefile                          # Builds all C probes and SPIR-V shaders into build/
+├── Makefile                          # Builds source probes + SPIR-V into build/
+├── LICENSE                           # MIT License
+├── README.md / README.zh-CN.md       # Bilingual documentation
 ├── scripts/
-│   ├── diagnose-driver.sh            # 8-stage diagnostic suite (DVFS, RT, leaks, pacing, -O0, VVL, clocks)
-│   ├── run-acceptance.sh             # Full/fast release acceptance (--check | --fast <out> | <out>)
-│   └── dvfs_ddr_probe.sh             # Live MTK GED GPU / LPDDR5X DVFSRC / DCS 12-core & flock probe
+│   ├── diagnose-driver.sh            # 8-stage diagnostic & performance profiler
+│   ├── run-acceptance.sh             # Release acceptance gate (--check | --fast | full 600s)
+│   └── dvfs_ddr_probe.sh             # MTK GED GPU / DVFSRC DDR / DCS boost verifier
 ├── probes/
-│   ├── rt_scene_probe.c              # 1280x720 multi-bounce GPU Ray Tracing benchmark + pixel oracle
-│   ├── stability_probe.c             # VkDevice/Swapchain FD & RSS leak + FIFO/MAILBOX/IMMEDIATE pacing
-│   ├── resize_oldswapchain_probe.c   # X11 DRI3 resize + oldSwapchain pixel readback verification
-│   ├── regress.py                    # A-E pixel regression summarizer
-│   ├── correlate_lag.py              # X11 window capture vs GPU present lag correlator
+│   ├── rt_scene_probe.c              # 1280x720 GPU Ray Tracing benchmark + pixel verifier
+│   ├── stability_probe.c             # Leak, frame-pacing, stutter & contention probe
+│   ├── resize_oldswapchain_probe.c   # X11 DRI3 resize & oldSwapchain readback probe
+│   ├── regress.py                    # A-E pixel regression analyzer
+│   ├── correlate_lag.py              # Window capture vs GPU present frame-lag analyzer
 │   ├── legacy-event.cases            # Khronos CTS legacy event caselist
 │   └── shaders/
-│       ├── rt_scene.comp             # GLSL 460 ray_query + position_fetch + AABB compute ray tracer
+│       ├── rt_scene.comp             # GLSL 460 ray_query + position_fetch compute shader
 │       └── {b.vert,b.frag,c.frag,dynrend.vert}.spv
-└── prebuilt/arm64/                   # Compact legacy arm64 probes (no local .c sources)
+└── prebuilt/arm64/                   # Compact legacy arm64 probes (614 KB total)
     ├── abc-probe
     ├── cache-submit-bench
     ├── capture-window
@@ -29,60 +76,86 @@ panvk-kbase-validation/
     └── timestamp-queues
 ```
 
-> **Note**: Upstream Khronos Vulkan CTS (`deqp-vk`, >1 GB) is intentionally excluded from Git. Point `PANVK_CTS_DIR` to a local `deqp-vk` distribution directory (`$PANVK_CTS_DIR/dist/deqp-vk-dist/deqp-vk`) to enable CTS stages automatically.
+> **Why is `cts/` not vendored?** Khronos `vk-gl-cts` (`deqp-vk` + data + `dEQP-VK-cases.txt`) exceeds 1.1 GB. Keep it outside Git and expose it via `PANVK_CTS_DIR`.
 
-## Dependencies (Debian 13 / arm64)
+---
+
+## Hardware & Software Requirements
+
+- **Hardware**: Arm Mali Valhall CSF GPU with vendor `mali_kbase` (`/dev/mali0`); verified on Mali-G925-Immortalis MC12 (Dimensity 9400+) and Mali-G720 (Dimensity 9300+).
+- **OS / Display**: Linux arm64 userspace (Debian 13 Trixie tested); X11 server with `DRI3` + `Present` (e.g., Termux:X11 on `DISPLAY=:1`) for WSI stages.
+- **Packages**:
+  ```bash
+  sudo apt-get install -y build-essential libvulkan-dev libxcb1-dev glslang-tools \
+      vulkan-tools vulkan-validationlayers python3 vkmark strace x11-utils
+  ```
+
+---
+
+## Quick Start
 
 ```bash
-sudo apt-get install -y build-essential libvulkan-dev libxcb1-dev glslang-tools \
-    vulkan-tools vulkan-validationlayers python3 vkmark strace
-```
-
-## Build & Run
-
-```bash
-# 1. Build all probes & SPIR-V shaders
+# 1. Compile all source probes and SPIR-V shaders into build/
 make
 
-# 2. Quick environment & asset check
+# 2. Preflight check (binary pins, probes, sysfs permissions, optional CTS discovery)
 ./scripts/run-acceptance.sh --check
 
-# 3. Real 1280x720 multi-bounce GPU Ray Tracing benchmark (Bifrost / KRAID / VVL)
-./build/rt_scene_probe 1280 720 30
-PAN_USE_KRAID=all ./build/rt_scene_probe 1280 720 30
-VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation ./build/rt_scene_probe 640 360 3
-
-# 4. Live MTK GPU / LPDDR5X DDR / DCS 12-core boost & multi-process flock verification
-./scripts/dvfs_ddr_probe.sh
-
-# 5. Full 8-stage diagnostic suite (requires X11 DISPLAY=:1 for WSI stages)
-./scripts/diagnose-driver.sh
-
-# 6. Fast (~1 min) or full (600s WSI soak + 10k CTS) acceptance run
+# 3. Fast end-to-end acceptance (~1 min; RT + DVFS + VVL + Batch 1-3 CTS + vkmark + 15s DRI3)
 ./scripts/run-acceptance.sh --fast /tmp/panvk-accept-fast
+
+# 4. Full release soak (~15 min; adds 1,600-round A-E regression, 10k+ CTS, 600s DRI3 capture)
 ./scripts/run-acceptance.sh /tmp/panvk-accept-full
+
+# 5. Deep 8-stage diagnostic & clock/syscall profiler
+./scripts/diagnose-driver.sh
 ```
 
-## Optional Environment Variables
+### Standalone Probe Examples
 
-| Variable | Purpose |
-|---|---|
-| `PANVK_CTS_DIR` | Path to Khronos `deqp-vk` bundle (`dist/deqp-vk-dist/deqp-vk`) |
-| `PANVK_RELEASE_DIR` | Path to pinned release dir (`expected-so.sha256`, `current/`, `frozen/`) |
-| `PANVK_O0_SO` | Path to `-O0` debug `libvulkan_panfrost.so` for assertion trap checks |
-| `RT_SCENE_SPV` | Override SPIR-V path for `rt_scene_probe` |
+```bash
+# 1280x720 GPU Ray Tracing benchmark (optional 4th arg exports rendered PPM image)
+./build/rt_scene_probe 1280 720 30 /tmp/rt_frame0.ppm
+PAN_USE_KRAID=all ./build/rt_scene_probe 1280 720 30
 
-## Reference Baseline (Mali-G925 MC12, `mesa-panvk-kbase 26.3.0~devel+kbase20261205-5`)
+# Strict Vulkan Validation Layer check (0 errors expected)
+VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation ./build/rt_scene_probe 640 360 3
 
-- **1280×720 GPU Ray Tracing (`rt_scene_probe`, 672 tris + 1 AABB, 2.22M rays/frame, hard shadows + 2nd-bounce reflections + `position_fetch`)**:
-  - Bifrost: **205.7 FPS** (`4.86 ms`, **456.5 MRays/s**)
-  - KRAID (`PAN_USE_KRAID=all`): **212.9 FPS** (`4.70 ms`, **472.3 MRays/s**)
-  - Bifrost vs KRAID parity: **0 channel diff across 2,764,800 RGB bytes** (`max_abs_diff=0`)
-  - VVL (`VK_LAYER_KHRONOS_validation`): **0 errors, 0 warnings**
-- **Live DVFS/DDR (`dvfs_ddr_probe.sh`)**:
-  - Idle `DDR 754 MHz / GPU 169 MHz / DCS 6c` → Active **`DDR 9,594 MHz (LPDDR5X-9600) / GPU 1,430 MHz (OPP 0) / DCS 12c`** → Multi-process `flock` anti-clobber & clean idle restore **PASS**
-- **Fast Acceptance (`run-acceptance.sh --fast`)**: **195 Device Extensions**, **411/411** BC1–BC7 + Batch 1–3 + KRAID RT/VRS CTS **0 Fail**, `device-leak` / `swapchain-leak` `fd_delta=0`, 15s X11 DRI3 capture **503 frames / 0 drops**.
+# Live MTK GPU / LPDDR5X DDR / DCS 12-core boost & multi-process flock verification
+./scripts/dvfs_ddr_probe.sh
+```
+
+---
+
+## Configuration Reference
+
+| Environment Variable | Default / Auto-Discovery | Description |
+|---|---|---|
+| `PANVK_CTS_DIR` | `./cts` or `../mesa-port-backups/validation/cts` | Root directory containing `dist/deqp-vk-dist/deqp-vk` and `runtime/` |
+| `PANVK_RELEASE_DIR` | `../mesa-port-backups/release` | Optional release pin directory (`expected-so.sha256`, `current/`, `frozen/`) |
+| `PANVK_O0_SO` | `$PANVK_RELEASE_DIR/current/libvulkan_panfrost-o0.so` | Debug `-O0` driver binary for assertion-trap checks in `diagnose-driver.sh` |
+| `RT_SCENE_SPV` | `<exe_dir>/rt_scene.comp.spv` | Override compiled SPIR-V path for `rt_scene_probe` |
+| `DISPLAY` | `:1` | Target X11 display with `DRI3` + `Present` extensions |
+
+---
+
+## Verified Baseline Scorecard
+
+Measured on **Mali-G925-Immortalis MC12** (Dimensity 9400+, `mesa-panvk-kbase 26.3.0~devel+kbase20261205-5`, SHA-256 `2c734df4…`):
+
+| Benchmark / Gate | Result | Notes |
+|---|---|---|
+| **Vulkan Capability Surface** | **Vulkan 1.4 · 195 Device Extensions** | 4-tier rollback (`1.4` → `1.0`) PASS |
+| **1280×720 GPU RT (Bifrost)** | **205.71 FPS** · `4.86 ms` · **456.45 MRays/s** | 2,218,875 rays/frame, 6/6 semantic image checks PASS |
+| **1280×720 GPU RT (`PAN_USE_KRAID=all`)** | **212.87 FPS** · `4.70 ms` · **472.33 MRays/s** | **+3.5% vs Bifrost**; **0 channel diff** across 2,764,800 RGB bytes |
+| **Strict VVL (WSI + GPU RT)** | **0 Errors · 0 Warnings** | `VK_LAYER_KHRONOS_validation` |
+| **Live DVFS / DDR / DCS** | `DDR 754 → 9,594 MHz` · `GPU 169 → 1,430 MHz` · `DCS 6c → 12c` | Single-process & 2-process `flock` anti-clobber PASS |
+| **Fast CTS Matrix (BC1–7 + Batch 1–3 + KRAID)** | **411 / 411 PASS** (`Fail=0`, all suites `pa > 0`) | Full RT KRAID CTS: **730 / 730 PASS** in 16s |
+| **`vkmark` X11 MAILBOX (7-scene)** | **22,073** (`cube` up to `31,633` X11 / `34,527` headless) | Locked LPDDR5X-9600 |
+| **Lifecycle & X11 DRI3 Capture** | `device-leak fd_delta=0`, `swapchain-leak fd_delta=0` | `resize 0/20`, 15s capture **503 frames / 0 drops** |
+
+---
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT License — see [LICENSE](LICENSE). Companion driver repository: **[Alhkxsj/mesa](https://github.com/Alhkxsj/mesa)**.
