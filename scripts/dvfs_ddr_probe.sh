@@ -113,13 +113,14 @@ echo "DVFS_SINGLE active(ddr_mhz=${ACTIVE_DDR} set_mhz=${ACTIVE_SET} gpu_khz=${A
 [ "$POST1_BOOST" -ne 0 ] || fail "GPU boost_opp stuck at 0 after exit"
 
 # 4. Two-process flock anti-clobber check
-env -u DISPLAY -u WAYLAND_DISPLAY "$RT_PROBE" 1280 720 120 >/dev/null 2>&1 &
+env -u DISPLAY -u WAYLAND_DISPLAY "$RT_PROBE" 1280 720 300 >/dev/null 2>&1 &
 P_LONG=$!
-sleep 0.2
+sleep 0.25
 env -u DISPLAY -u WAYLAND_DISPLAY "$RT_PROBE" 640 360 10 >/dev/null 2>&1 &
 P_SHORT=$!
 wait "$P_SHORT"
 sleep 0.08
+kill -0 "$P_LONG" 2>/dev/null || fail "Long process exited prematurely before anti-clobber check"
 MID_SET=$(cat "$DDR_SET" | tr -d '[:space:]')
 MID_BOOST=$(read_gpu_boost_opp)
 MID_DCS=$(read_dcs_state)
