@@ -18,6 +18,12 @@ GED_DCS=/sys/kernel/ged/hal/dcs_mode
 GED_CUR=/sys/kernel/ged/hal/current_freqency
 GED_CNT=/sys/kernel/ged/hal/total_gpu_freq_level_count
 
+# This probe verifies the boost plumbing (OPP 0 / max DDR / DCS off), clean
+# restore and multi-process anti-clobber. The default `auto` governor ramps
+# progressively (T3 -> T6) based on frame pacing, so pin the deterministic
+# `max` profile here; `auto` behaviour is covered by the paced stability run.
+export PANVK_KBASE_MTK_PROFILE="${PANVK_KBASE_MTK_PROFILE:-max}"
+
 fail() {
     echo "DVFS_DDR_PROBE FAIL: $*" >&2
     exit 1
