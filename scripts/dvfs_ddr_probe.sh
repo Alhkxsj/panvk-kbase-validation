@@ -144,4 +144,50 @@ echo "DVFS_MULTI_PROC after_short_exit(ddr_mhz=${MID_DDR} set_freq=${MID_SET} bo
 [ "$END_SET" = "0" ] || fail "Final DDR set_freq not restored to 0 (got ${END_SET})"
 [ "$END_BOOST" -eq "$IDLE_OPP" ] || fail "Final boost_opp not restored (got ${END_BOOST})"
 
+# 5. Client SIGKILL recovery check (socket-bound vote must revoke on abrupt death)
+env -u DISPLAY -u WAYLAND_DISPLAY "$RT_PROBE" 1280 720 600 >/dev/null 2>&1 &
+P_KILL=$!
+sleep 0.30
+kill -0 "$P_KILL" 2>/dev/null || fail "SIGKILL probe client exited prematurely"
+PRE_KILL_BOOST=$(read_gpu_boost_opp)
+kill -9 "$P_KILL" 2>/dev/null || true
+wait "$P_KILL" 2>/dev/null || true
+sleep 0.15
+KILL_SET=$(cat "$DDR_SET" | tr -d '[:space:]')
+KILL_BOOST=$(read_gpu_boost_opp)
+KILL_DCS=$(read_dcs_state)
+KILL_DDR=$(read_ddr_mhz)
+echo "DVFS_SIGKILL_CLIENT pre_boost=${PRE_KILL_BOOST} -> after_sigkill(ddr_mhz=${KILL_DDR} set_freq=${KILL_SET} boost_opp=${KILL_BOOST} dcs=${KILL_DCS})"
+
+[ "$PRE_KILL_BOOST" -eq 0 ] || fail "SIGKILL client did not reach OPP 0 before kill (got ${PRE_KILL_BOOST})"
+[ "$KILL_SET" = "0" ] || fail "DDR set_freq stuck at ${KILL_SET} after client SIGKILL!"
+[ "$KILL_BOOST" -eq "$IDLE_OPP" ] || fail "GPU boost_opp stuck at ${KILL_BOOST} after client SIGKILL!"
+
+# 6. Arbiter SIGKILL guardian failsafe check (when panvk-kbase-powerd is active)
+DPID=$(pgrep -x panvk-kbase-pow 2>/dev/null | head -n 1 || true)
+if [ -n "$DPID" ]; then
+    env -u DISPLAY -u WAYLAND_DISPLAY "$RT_PROBE" 1280 720 600 >/dev/null 2>&1 &
+    P_ARBK=$!
+    sleep 0.30
+    kill -STOP "$P_ARBK" 2>/dev/null || true
+    DPID=$(pgrep -x panvk-kbase-pow 2>/dev/null | head -n 1 || true)
+    if [ -n "$DPID" ]; then
+        kill -9 "$DPID" 2>/dev/null || true
+        sleep 0.15
+        G_SET=$(cat "$DDR_SET" | tr -d '[:space:]')
+        G_BOOST=$(read_gpu_boost_opp)
+        G_DDR=$(read_ddr_mhz)
+        echo "DVFS_SIGKILL_ARBITER after_sigkill(ddr_mhz=${G_DDR} set_freq=${G_SET} boost_opp=${G_BOOST})"
+        kill -CONT "$P_ARBK" 2>/dev/null || true
+        kill -9 "$P_ARBK" 2>/dev/null || true
+        wait "$P_ARBK" 2>/dev/null || true
+        [ "$G_SET" = "0" ] || fail "Guardian did not restore DDR set_freq=0 after arbiter SIGKILL (got ${G_SET})"
+        [ "$G_BOOST" -eq "$IDLE_OPP" ] || fail "Guardian did not restore boost_opp=${IDLE_OPP} after arbiter SIGKILL (got ${G_BOOST})"
+    else
+        kill -CONT "$P_ARBK" 2>/dev/null || true
+        kill -9 "$P_ARBK" 2>/dev/null || true
+        wait "$P_ARBK" 2>/dev/null || true
+    fi
+fi
+
 echo "DVFS_DDR_PROBE PASS"
