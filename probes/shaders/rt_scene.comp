@@ -1,0 +1,242 @@
+#version 460
+#extension GL_EXT_ray_query : require
+#extension GL_EXT_ray_tracing_position_fetch : require
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform accelerationStructureEXT topLevelAS;
+
+layout(set = 0, binding = 1, std430) writeonly buffer ImageOut {
+    uint pixels[];
+};
+
+layout(set = 0, binding = 2, std430) buffer StatsBuf {
+    uint totalRays;
+    uint primaryTriHits;
+    uint primaryAabbHits;
+    uint shadowOccluded;
+    uint reflectionHits;
+};
+
+layout(push_constant) uniform PushConsts {
+    uint width;
+    uint height;
+    uint frameIdx;
+    float timeSec;
+    vec4 aabbSphereCenterRadius;
+} pc;
+
+struct HitInfo {
+    bool hit;
+    float t;
+    vec3 pos;
+    vec3 normal;
+    uint matId;
+};
+
+bool intersect_sphere_aabb(vec3 orig, vec3 dir, vec3 center, float radius, float tmin, float tmax, out float tHit) {
+    vec3 oc = orig - center;
+    float b = dot(oc, dir);
+    float c = dot(oc, oc) - radius * radius;
+    float disc = b * b - c;
+    if (disc < 0.0)
+        return false;
+    float sq = sqrt(disc);
+    float t0 = -b - sq;
+    if (t0 >= tmin && t0 <= tmax) {
+        tHit = t0;
+        return true;
+    }
+    float t1 = -b + sq;
+    if (t1 >= tmin && t1 <= tmax) {
+        tHit = t1;
+        return true;
+    }
+    return false;
+}
+
+HitInfo trace_ray(vec3 orig, vec3 dir, float tmin, float tmax, bool countStats) {
+    HitInfo h;
+    h.hit = false;
+    h.t = tmax;
+    h.pos = vec3(0.0);
+    h.normal = vec3(0.0, 1.0, 0.0);
+    h.matId = 0u;
+
+    rayQueryEXT rq;
+    rayQueryInitializeEXT(rq, topLevelAS, gl_RayFlagsNoneEXT, 0xFF, orig, tmin, dir, tmax);
+
+    while (rayQueryProceedEXT(rq)) {
+        uint candType = rayQueryGetIntersectionTypeEXT(rq, false);
+        if (candType == gl_RayQueryCandidateIntersectionAABBEXT) {
+            vec3 objOrig = rayQueryGetIntersectionObjectRayOriginEXT(rq, false);
+            vec3 objDir  = rayQueryGetIntersectionObjectRayDirectionEXT(rq, false);
+            float tCand;
+            if (intersect_sphere_aabb(objOrig, objDir, vec3(0.0), pc.aabbSphereCenterRadius.w,
+                                      rayQueryGetRayTMinEXT(rq),
+                                      rayQueryGetIntersectionTEXT(rq, true), tCand)) {
+                rayQueryGenerateIntersectionEXT(rq, tCand);
+            }
+        }
+    }
+
+    uint commType = rayQueryGetIntersectionTypeEXT(rq, true);
+    if (commType == gl_RayQueryCommittedIntersectionTriangleEXT) {
+        h.hit = true;
+        h.t = rayQueryGetIntersectionTEXT(rq, true);
+        h.pos = orig + dir * h.t;
+        h.matId = rayQueryGetIntersectionInstanceCustomIndexEXT(rq, true);
+
+        vec3 verts[3];
+        rayQueryGetIntersectionTriangleVertexPositionsEXT(rq, true, verts);
+        vec3 objN = normalize(cross(verts[1] - verts[0], verts[2] - verts[0]));
+        mat4x3 o2w = rayQueryGetIntersectionObjectToWorldEXT(rq, true);
+        vec3 worldN = normalize(mat3(o2w) * objN);
+        if (dot(worldN, dir) > 0.0)
+            worldN = -worldN;
+        h.normal = worldN;
+
+        if (countStats)
+            atomicAdd(primaryTriHits, 1u);
+    } else if (commType == gl_RayQueryCommittedIntersectionGeneratedEXT) {
+        h.hit = true;
+        h.t = rayQueryGetIntersectionTEXT(rq, true);
+        h.pos = orig + dir * h.t;
+        h.matId = rayQueryGetIntersectionInstanceCustomIndexEXT(rq, true);
+        h.normal = normalize(h.pos - pc.aabbSphereCenterRadius.xyz);
+        if (dot(h.normal, dir) > 0.0)
+            h.normal = -h.normal;
+
+        if (countStats)
+            atomicAdd(primaryAabbHits, 1u);
+    }
+
+    return h;
+}
+
+bool trace_shadow(vec3 orig, vec3 dir, float tmax) {
+    rayQueryEXT rq;
+    rayQueryInitializeEXT(rq, topLevelAS,
+                          gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsOpaqueEXT,
+                          0xFF, orig, 0.002, dir, tmax);
+    while (rayQueryProceedEXT(rq)) {
+        if (rayQueryGetIntersectionTypeEXT(rq, false) == gl_RayQueryCandidateIntersectionAABBEXT) {
+            vec3 objOrig = rayQueryGetIntersectionObjectRayOriginEXT(rq, false);
+            vec3 objDir  = rayQueryGetIntersectionObjectRayDirectionEXT(rq, false);
+            float tCand;
+            if (intersect_sphere_aabb(objOrig, objDir, vec3(0.0), pc.aabbSphereCenterRadius.w,
+                                      0.002, tmax, tCand)) {
+                rayQueryGenerateIntersectionEXT(rq, tCand);
+            }
+        }
+    }
+    return rayQueryGetIntersectionTypeEXT(rq, true) != gl_RayQueryCommittedIntersectionNoneEXT;
+}
+
+vec3 sky_color(vec3 dir) {
+    float t = clamp(0.5 * (dir.y + 1.0), 0.0, 1.0);
+    vec3 horizon = vec3(0.70, 0.84, 0.98);
+    vec3 zenith  = vec3(0.10, 0.28, 0.72);
+    return mix(horizon, zenith, t);
+}
+
+vec3 shade_surface(HitInfo h, vec3 viewDir, vec3 sunDir, bool countShadow, out float reflectivity) {
+    vec3 albedo;
+    reflectivity = 0.0;
+    if (h.matId == 0u) {
+        // Metallic gold icosphere (triangle BLAS, compacted)
+        albedo = vec3(0.98, 0.62, 0.08);
+        reflectivity = 0.28;
+    } else if (h.matId == 1u) {
+        // Checkerboard reflective floor (triangle BLAS)
+        int cx = int(floor(h.pos.x * 1.25));
+        int cz = int(floor(h.pos.z * 1.25));
+        bool even = ((cx + cz) & 1) == 0;
+        albedo = even ? vec3(0.88, 0.88, 0.84) : vec3(0.05, 0.07, 0.10);
+        reflectivity = 0.22;
+    } else if (h.matId == 2u) {
+        // Crimson crystal prism (triangle BLAS)
+        albedo = vec3(0.92, 0.10, 0.16);
+        reflectivity = 0.25;
+    } else {
+        // Procedural AABB cyan sphere
+        albedo = vec3(0.06, 0.88, 0.94);
+        reflectivity = 0.30;
+    }
+
+    float ndl = max(dot(h.normal, sunDir), 0.0);
+    bool inShadow = false;
+    if (ndl > 0.0) {
+        inShadow = trace_shadow(h.pos + h.normal * 0.002, sunDir, 50.0);
+        if (inShadow && countShadow)
+            atomicAdd(shadowOccluded, 1u);
+    }
+
+    vec3 halfVec = normalize(sunDir - viewDir);
+    float spec = pow(max(dot(h.normal, halfVec), 0.0), 48.0);
+    float shadowFactor = inShadow ? 0.18 : 1.0;
+
+    vec3 ambient = albedo * 0.20;
+    vec3 direct  = (albedo * ndl * 0.85 + vec3(0.45) * spec) * shadowFactor;
+    return ambient + direct;
+}
+
+uint pack_rgba8(vec3 c) {
+    vec3 g = pow(clamp(c, 0.0, 1.0), vec3(1.0 / 2.2));
+    uvec3 u = uvec3(clamp(g * 255.0 + 0.5, 0.0, 255.0));
+    return (u.r) | (u.g << 8u) | (u.b << 16u) | (0xFFu << 24u);
+}
+
+void main() {
+    uint x = gl_GlobalInvocationID.x;
+    uint y = gl_GlobalInvocationID.y;
+    if (x >= pc.width || y >= pc.height)
+        return;
+
+    vec2 uv = (vec2(x, y) + vec2(0.5)) / vec2(pc.width, pc.height);
+    float aspect = float(pc.width) / float(pc.height);
+    vec2 ndc = vec2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+
+    vec3 camPos = vec3(0.0, 1.65, 4.6);
+    vec3 camTarget = vec3(0.0, 0.75, 0.0);
+    vec3 forward = normalize(camTarget - camPos);
+    vec3 right = normalize(cross(forward, vec3(0.0, 1.0, 0.0)));
+    vec3 up = cross(right, forward);
+
+    float fovScale = 0.58;
+    vec3 rayDir = normalize(forward + right * (ndc.x * aspect * fovScale) + up * (ndc.y * fovScale));
+    vec3 sunDir = normalize(vec3(0.35, 0.90, 0.25));
+
+    uint localRays = 1u;
+    HitInfo h = trace_ray(camPos, rayDir, 0.001, 100.0, true);
+    vec3 color;
+
+    if (!h.hit) {
+        color = sky_color(rayDir);
+    } else {
+        float refl;
+        vec3 base = shade_surface(h, rayDir, sunDir, true, refl);
+        localRays += 1u; // shadow ray
+
+        if (refl > 0.01) {
+            vec3 reflDir = reflect(rayDir, h.normal);
+            HitInfo rh = trace_ray(h.pos + h.normal * 0.002, reflDir, 0.001, 100.0, false);
+            localRays += 1u;
+            vec3 reflColor;
+            if (!rh.hit) {
+                reflColor = sky_color(reflDir);
+            } else {
+                atomicAdd(reflectionHits, 1u);
+                float refl2;
+                reflColor = shade_surface(rh, reflDir, sunDir, false, refl2);
+                localRays += 1u;
+            }
+            color = mix(base, reflColor, refl);
+        } else {
+            color = base;
+        }
+    }
+
+    atomicAdd(totalRays, localRays);
+    pixels[y * pc.width + x] = pack_rgba8(color);
+}

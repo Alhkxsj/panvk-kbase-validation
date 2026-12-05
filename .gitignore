@@ -1,0 +1,10 @@
+build/
+*.qpa
+*.ppm
+*.log
+*.o
+.war-serial.lock
+out/
+cts/
+release/
+__pycache__/
