@@ -94,6 +94,7 @@ fi
 mkdir -- "$OUT_ARG"
 out=$(cd -- "$OUT_ARG" && pwd -P)
 
+TARGET_DISPLAY="${DISPLAY:-:1}"
 export LC_ALL=C DISABLE_WSI_LAYER=1 PANVK_KBASE_DEVICE=/dev/mali0 PAN_KMOD_RESTRICT_TO_BACKENDS=kbase
 export VK_LOADER_LAYERS_DISABLE='~implicit~'
 unset DISPLAY WAYLAND_DISPLAY VK_ICD_FILENAMES VK_ADD_DRIVER_FILES VK_INSTANCE_LAYERS VK_LOADER_LAYERS_ENABLE
@@ -308,7 +309,7 @@ if command -v vkmark >/dev/null 2>&1; then
         2>&1 | tee "$out/vkmark-headless.txt"
     grep 'vkmark Score:' "$out/vkmark-headless.txt" | sed 's/^/headless-7scene: /' | tee -a "$out/summary.txt"
 
-    export DISPLAY=:1
+    export DISPLAY="$TARGET_DISPLAY"
     if xdpyinfo -queryExtensions 2>/dev/null | grep -q DRI3; then
         timeout -k 5 90 vkmark --winsys xcb -p mailbox -s 800x600 \
             -b vertex:duration=2 -b texture:duration=2 -b shading:duration=2 \
@@ -319,7 +320,7 @@ if command -v vkmark >/dev/null 2>&1; then
 fi
 
 echo "=== 7. NATIVE X11 DRI3 WINDOW CAPTURE + GPU READBACK + LIFECYCLE LEAKS ===" | tee -a "$out/summary.txt"
-export DISPLAY=:1
+export DISPLAY="$TARGET_DISPLAY"
 if xdpyinfo >/dev/null 2>&1; then
     timeout 30 "$BUILD/stability_probe" device-leak 20 | tee -a "$out/summary.txt"
     timeout 40 "$BUILD/stability_probe" swapchain-leak 50 | tee -a "$out/summary.txt"

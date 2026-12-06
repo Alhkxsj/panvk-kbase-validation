@@ -19,9 +19,10 @@ GED_CUR=/sys/kernel/ged/hal/current_freqency
 GED_CNT=/sys/kernel/ged/hal/total_gpu_freq_level_count
 
 # This probe verifies the boost plumbing (OPP 0 / max DDR / DCS off), clean
-# restore and multi-process anti-clobber. The default `auto` governor ramps
-# progressively (T3 -> T6) based on frame pacing, so pin the deterministic
-# `max` profile here; `auto` behaviour is covered by the paced stability run.
+# restore, multi-process anti-clobber, and SIGKILL recovery. The default `auto`
+# governor scales continuously across all OPPs based on CSF GPU busy telemetry,
+# so pin the deterministic `max` profile here; `auto` behaviour is covered by
+# paced workloads.
 export PANVK_KBASE_MTK_PROFILE="${PANVK_KBASE_MTK_PROFILE:-max}"
 
 fail() {
@@ -118,7 +119,7 @@ echo "DVFS_SINGLE active(ddr_mhz=${ACTIVE_DDR} set_mhz=${ACTIVE_SET} gpu_khz=${A
 [ "$POST1_SET" = "0" ] || fail "DDR set_freq not restored to 0 after exit (got ${POST1_SET})"
 [ "$POST1_BOOST" -ne 0 ] || fail "GPU boost_opp stuck at 0 after exit"
 
-# 4. Two-process flock anti-clobber check
+# 4. Two-process powerd anti-clobber check
 env -u DISPLAY -u WAYLAND_DISPLAY "$RT_PROBE" 1280 720 300 >/dev/null 2>&1 &
 P_LONG=$!
 sleep 0.25
