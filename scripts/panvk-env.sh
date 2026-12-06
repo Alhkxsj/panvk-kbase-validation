@@ -95,13 +95,17 @@ panvk_exec() {
     if [ -n "${PANVK_RUN_WRAPPER:-}" ]; then
         local unset_args=()
         local set_args=()
-        for var in \
-            HOME XDG_RUNTIME_DIR DISPLAY WAYLAND_DISPLAY LC_ALL \
-            LD_LIBRARY_PATH LIBGL_DRIVERS_PATH MESA_SHADER_CACHE_DIR \
-            VK_DRIVER_FILES VK_ICD_FILENAMES VK_INSTANCE_LAYERS VK_LOADER_LAYERS_DISABLE \
-            DISABLE_WSI_LAYER PANVK_KBASE_DEVICE PAN_KMOD_RESTRICT_TO_BACKENDS \
-            PANVK_KBASE_WSI_NATIVE PANVK_KBASE_DRI3 PANVK_KBASE_EXPERIMENT \
-            PAN_USE_KRAID WSI_X11_TERMUX PRESENT_DELAY_US PRESENT_SYNC2; do
+        local env_vars=(
+            HOME XDG_RUNTIME_DIR DISPLAY WAYLAND_DISPLAY LC_ALL
+            LD_LIBRARY_PATH LIBGL_DRIVERS_PATH MESA_SHADER_CACHE_DIR
+            VK_DRIVER_FILES VK_ICD_FILENAMES VK_INSTANCE_LAYERS VK_LOADER_LAYERS_DISABLE
+            DISABLE_WSI_LAYER WSI_X11_TERMUX PRESENT_DELAY_US PRESENT_SYNC2
+        )
+        local extra_var
+        while IFS= read -r extra_var; do
+            [ -n "$extra_var" ] && env_vars+=("$extra_var")
+        done < <(compgen -v PANVK_ || true; compgen -v PAN_ || true)
+        for var in "${env_vars[@]}"; do
             if [ -n "${!var+x}" ]; then
                 set_args+=("${var}=${!var}")
             else

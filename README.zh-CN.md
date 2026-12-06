@@ -3,9 +3,9 @@
 # PanVK kbase 真机验证与诊断套件
 
 [![Platform](https://img.shields.io/badge/platform-Linux%20arm64-0071C5)](#软硬件依赖)
-[![Target GPU](https://img.shields.io/badge/GPU-Mali--G925%20%7C%20Mali--G720-0091BD)](#实机基线记分卡)
+[![Primary GPU](https://img.shields.io/badge/Primary%20GPU-Immortalis--G925%20MC12-0091BD)](#软硬件依赖)
 [![Vulkan](https://img.shields.io/badge/Vulkan-1.4%20(195%20ext)-AC162C)](#实机基线记分卡)
-[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/License-MIT-2EA44F.svg)](LICENSE)
 
 面向 **[Alhkxsj/mesa](https://github.com/Alhkxsj/mesa)**（Arm Mali `mali_kbase` CSF + KRAID Vulkan 1.4 驱动）的独立实机验收、实时 GPU 光线追踪基准、联发科 GED/DDR 频率探测、Vulkan Validation Layer（VVL）合规门禁与 X11 WSI 稳定性诊断套件。
 
@@ -82,7 +82,10 @@ panvk-kbase-validation/
 
 ## 软硬件依赖
 
-- **硬件**：搭载闭源 `mali_kbase` CSF 内核驱动（`/dev/mali0`）的 Arm Mali Valhall GPU（已在天玑 9400+ Mali-G925 MC12 与天玑 9300+ Mali-G720 上实测）。
+- **主目标硬件与维护者**：
+  - **Immortalis-G925 MC12**（`Mali-G925-Immortalis MC12`，天玑 9400+ / MT6991，一加 Ace 5 至尊版 / PLC110，`mali_kbase` r49p1）— **[@Alhkxsj](https://github.com/Alhkxsj)** *(下文全部基线记分卡数据均基于本目标实机验收)*
+- **兼容硬件（依托 `Alhkxsj/mesa`）**：
+  - **Immortalis-G720 MC12**（`Mali-G720-Immortalis MC12`，天玑 9300+ / MT6989，`mali_kbase` r44，由 **[@fengyun-shaohua](https://github.com/fengyun-shaohua)** 协维）及其他 Valhall `mali_kbase` CSF GPU *(注：`dvfs_ddr_probe.sh` 面向联发科 GED/DVFSRC sysfs；Batch 1–3 与光追记分卡尚未在 G720 上实测)*
 - **系统 / 显示**：Linux arm64 用户态（Debian 13 Trixie 验证）；WSI 阶段需支持 `DRI3` + `Present` 的 X11 服务（如 `DISPLAY=:1` 上的 Termux:X11）。
 - **依赖包**：
   ```bash
